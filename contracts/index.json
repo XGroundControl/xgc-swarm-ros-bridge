@@ -1,0 +1,21 @@
+{
+  "schema": "xgc.interfaces.v1",
+  "owner": "xgc-swarm-ros-bridge",
+  "provides": [
+    {
+      "id": "ros1.swarm-bridge.melodic",
+      "major": 1,
+      "definition": "src/bridge_node.cpp",
+      "test": ".xgc2/scripts/check_installed_packages.sh",
+      "artifact": "ros-melodic-swarm-ros-bridge"
+    },
+    {
+      "id": "ros1.swarm-bridge.noetic",
+      "major": 1,
+      "definition": "src/bridge_node.cpp",
+      "test": ".xgc2/scripts/check_installed_packages.sh",
+      "artifact": "ros-noetic-swarm-ros-bridge"
+    }
+  ],
+  "consumes": []
+}

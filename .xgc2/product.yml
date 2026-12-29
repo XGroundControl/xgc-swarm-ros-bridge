@@ -1,0 +1,65 @@
+schema: xgc2.product.v1
+id: xgc-swarm-ros-bridge
+name: Swarm ROS Bridge
+version: 1.1.0-15
+kind: ros1-apt
+summary: ROS Melodic and Noetic ZeroMQ bridge for selected swarm robot topics.
+groups:
+- ros1
+- communication
+- swarm
+ros:
+  distro: melodic,noetic
+  packages:
+  - swarm_ros_bridge
+apt:
+  distribution: bionic,focal
+  install:
+  - ros-melodic-swarm-ros-bridge
+  - ros-noetic-swarm-ros-bridge
+  package_distributions:
+    ros-melodic-swarm-ros-bridge:
+    - bionic
+    ros-noetic-swarm-ros-bridge:
+    - focal
+  packages:
+  - ros-melodic-swarm-ros-bridge
+  - ros-noetic-swarm-ros-bridge
+  depends:
+  - libzmq5
+  - libzmqpp4
+  - ros-melodic-geometry-msgs
+  - ros-melodic-roscpp
+  - ros-melodic-rospy
+  - ros-melodic-sensor-msgs
+  - ros-melodic-std-msgs
+  - ros-noetic-geometry-msgs
+  - ros-noetic-roscpp
+  - ros-noetic-rospy
+  - ros-noetic-sensor-msgs
+  - ros-noetic-std-msgs
+usage:
+  install: |
+    sudo apt update
+    sudo apt install ros-melodic-swarm-ros-bridge
+    sudo apt install ros-noetic-swarm-ros-bridge
+  smoke_test: |
+    rospack find swarm_ros_bridge
+    roslaunch --files swarm_ros_bridge test.launch
+  notes: |
+    Generic ZeroMQ bridge_node. Robot-specific topic and peer YAML lives in
+    the consuming robot product. Compiled messages: sensor_msgs/Imu,
+    geometry_msgs/Twist, std_msgs/String, std_msgs/Float32, std_msgs/UInt32.
+ownership:
+  paths:
+  - /opt/ros/melodic/share/swarm_ros_bridge
+  - /opt/ros/melodic/lib/swarm_ros_bridge/bridge_node
+  - /opt/ros/noetic/share/swarm_ros_bridge
+  - /opt/ros/noetic/lib/swarm_ros_bridge/bridge_node
+release:
+  ref: main
+  workflow: release.yml
+  apt_versions:
+    bionic: 1.1.0-15
+    focal: 1.1.0-15
+  repository: XGroundControl/xgc-swarm-ros-bridge
