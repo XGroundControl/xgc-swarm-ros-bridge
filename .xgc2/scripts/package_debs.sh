@@ -115,7 +115,7 @@ Version: ${VERSION}
 Section: misc
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: XGroundControl <apt@xgroundcontrol.com>
+Maintainer: XGroundControl Maintainers <apt@xgroundcontrol.com>
 Depends: libzmq5, libzmqpp4, ros-${ROS_DISTRO}-geometry-msgs, ros-${ROS_DISTRO}-roscpp, ros-${ROS_DISTRO}-rospy, ros-${ROS_DISTRO}-sensor-msgs, ros-${ROS_DISTRO}-std-msgs
 Description: ZeroMQ ROS1 bridge for swarm robot topics
  ROS ${ROS_DISTRO} swarm_ros_bridge package for forwarding configured ROS

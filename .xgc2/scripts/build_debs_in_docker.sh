@@ -28,7 +28,7 @@ done
 
 case "${ROS_DISTRO}" in
   melodic)
-    DEFAULT_DOCKER_IMAGE="ghcr.io/xgc-team/xgc2-images/xgc2-build-bionic-ros-melodic:1.0.1@sha256:08244a1fcb7a4bce4e47afae294143addec334412a0bd3d1136a4e306fb39656"
+    DEFAULT_DOCKER_IMAGE="ghcr.io/xgc-team/xgc2-images/xgc2-build-bionic-ros-melodic:1.0.3@sha256:947b08805e97b52dc4fcbd72659af70b3c2de17eb47400815d88bb1f90cbd8ab"
     ;;
   noetic)
     DEFAULT_DOCKER_IMAGE="ghcr.io/xgc-team/xgc2-images/xgc2-build-focal-ros-noetic:1.0.0@sha256:ee75488c74b360102df4cc7aef5875b5ff6243585feda22b70d5ec12c7c376c5"
