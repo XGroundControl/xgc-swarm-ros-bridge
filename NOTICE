@@ -1,0 +1,9 @@
+swarm_ros_bridge comes from https://github.com/shupx/swarm_ros_bridge.
+Copyright (c) 2023, Peixuan Shu. See LICENSE for the BSD 3-Clause terms.
+
+scripts/listener.py and scripts/talker.py include the BSD 3-Clause notice
+of Willow Garage, Inc. (2008). Both notices appear in debian/copyright.
+
+New XGC packaging checks and release automation are covered by
+LICENSES/LicenseRef-XGC-NonCommercial-1.0.txt. Existing BSD permissions
+for the bridge, scripts and separately licensed files remain unchanged.
