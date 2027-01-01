@@ -2,17 +2,17 @@
  * @file bridge_node.hpp
  * @author Peixuan Shu (shupeixuan@qq.com)
  * @brief Header file of bridge_node.cpp
- * 
- * Note: This program relies on ZMQPP (c++ wrapper around ZeroMQ).
- *  sudo apt install libzmqpp-dev
- * 
- * @version 1.0
+ *
+ * Note: This program uses libzmq (ZeroMQ C API, libzmq3-dev) with explicit
+ *  2-frame 64-bit big-endian length + payload framing wire-compatible with
+ *  legacy libzmqpp4 deployments.
+ *
+ * @version 1.2
  * @date 2023-01-01
- * 
+ *
  * @license BSD 3-Clause License
  * @copyright (c) 2023, Peixuan Shu
  * All rights reserved.
- * 
  */
 
 #ifndef __BRIDGE_NODE__
@@ -27,21 +27,14 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include <zmqpp/zmqpp.hpp>
-/*
-zmqpp is the c++ wrapper around ZeroMQ
-Intall zmqpp first:
-    sudo apt install libzmqpp-dev
-zmqpp reference link:
-    https://zeromq.github.io/zmqpp/namespacezmqpp.html
-*/
+#include "zmq_wire.hpp"
 #include "ros_sub_pub.hpp"
 
 struct TopicInfo
 {
   std::string name;
   std::string type;
-  int max_freq;
+  double max_freq;
   std::string ip;
   int port;
 };
@@ -49,19 +42,18 @@ struct TopicInfo
 //********************* Parse configuration file **************************
 std::string ns; // namespace of this node
 XmlRpc::XmlRpcValue ip_xml;
+std::map<std::string, std::string> ip_map; // map of host name and IP
 XmlRpc::XmlRpcValue send_topics_xml;
 XmlRpc::XmlRpcValue recv_topics_xml;
-int len_send; // length(number) of send topics
-int len_recv; // length(number) of receive topics
-
-std::map<std::string, std::string> ip_map; // map host name and IP
+int len_send; // length of send topics
+int len_recv; // length of receive topics
 
 std::vector<TopicInfo> sendTopics; // send topics info struct vector
 std::vector<TopicInfo> recvTopics; // receive topics info struct vector
 
 // ********************* zmq socket initialize ***************************
-zmqpp::context_t context;
-std::vector<std::unique_ptr<zmqpp::socket>> senders;   //index senders
+swarm_ros_bridge::wire::ZmqContext context;
+std::vector<std::unique_ptr<swarm_ros_bridge::wire::ZmqSocket>> senders; // index senders
 
 // ******************* ROS subscribe and publish *************************
 std::vector<ros::Subscriber> topic_subs;

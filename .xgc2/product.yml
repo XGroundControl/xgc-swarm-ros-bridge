@@ -1,9 +1,9 @@
 schema: xgc2.product.v1
 id: xgc-swarm-ros-bridge
 name: Swarm ROS Bridge
-version: 1.1.0-16
+version: 1.2.0-3
 kind: ros1-apt
-summary: ROS Melodic and Noetic ZeroMQ bridge for selected swarm robot topics.
+summary: ROS Melodic and Noetic ZeroMQ bridge for selected swarm robot topics (libzmq5, Bionic/Focal/Noble).
 groups:
 - ros1
 - communication
@@ -13,7 +13,7 @@ ros:
   packages:
   - swarm_ros_bridge
 apt:
-  distribution: bionic,focal
+  distribution: bionic,focal,noble
   install:
   - ros-melodic-swarm-ros-bridge
   - ros-noetic-swarm-ros-bridge
@@ -22,34 +22,41 @@ apt:
     - bionic
     ros-noetic-swarm-ros-bridge:
     - focal
+    - noble
   packages:
   - ros-melodic-swarm-ros-bridge
   - ros-noetic-swarm-ros-bridge
   depends:
   - libzmq5
-  - libzmqpp4
-  - ros-melodic-geometry-msgs
   - ros-melodic-roscpp
   - ros-melodic-rospy
-  - ros-melodic-sensor-msgs
   - ros-melodic-std-msgs
-  - ros-noetic-geometry-msgs
   - ros-noetic-roscpp
   - ros-noetic-rospy
-  - ros-noetic-sensor-msgs
   - ros-noetic-std-msgs
+  - xgc-ros-noetic
 usage:
-  install: |
-    sudo apt update
+  install: 'sudo apt update
+
     sudo apt install ros-melodic-swarm-ros-bridge
+
     sudo apt install ros-noetic-swarm-ros-bridge
-  smoke_test: |
-    rospack find swarm_ros_bridge
+
+    '
+  smoke_test: 'rospack find swarm_ros_bridge
+
     roslaunch --files swarm_ros_bridge test.launch
-  notes: |
-    Generic ZeroMQ bridge_node. Robot-specific topic and peer YAML lives in
-    the consuming robot product. Compiled messages: sensor_msgs/Imu,
-    geometry_msgs/Twist, std_msgs/String, std_msgs/Float32, std_msgs/UInt32.
+
+    '
+  notes: 'Generic ZeroMQ bridge_node using direct libzmq5 with 64-bit big-endian
+
+    framing wire-compatible with legacy libzmqpp4 peers. Compiled messages:
+
+    sensor_msgs/Imu, geometry_msgs/Twist, std_msgs/String, std_msgs/Float32,
+
+    std_msgs/UInt32.
+
+    '
 ownership:
   paths:
   - /opt/ros/melodic/share/swarm_ros_bridge
@@ -60,6 +67,9 @@ release:
   ref: main
   workflow: release.yml
   apt_versions:
-    bionic: 1.1.0-16
-    focal: 1.1.0-16
+    bionic: 1.2.0-3~bionic
+    focal: 1.2.0-3~focal
+    noble: 1.2.0-3~noble
   repository: XGroundControl/xgc-swarm-ros-bridge
+  dependency_policy:
+    xgc-ros-noetic: rebuild

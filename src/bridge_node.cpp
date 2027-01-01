@@ -5,35 +5,55 @@
  * It will send/receive the specified ROS topics in ../config/ros_topics.yaml
  * It uses zmq socket(PUB/SUB mode), which reconnects others autonomously and
  * supports 1-N pub-sub connection even with TCP protocol.
- * 
- * Note: This program relies on ZMQPP (c++ wrapper around ZeroMQ).
- *  sudo apt install libzmqpp-dev
- * 
+ *
+ * Note: Uses direct libzmq (libzmq3-dev / libzmq5) with explicit 64-bit
+ * big-endian 2-frame wire framing compatible with legacy libzmqpp4 peers.
+ *
  * Core Idea: One event watcher receives configured ROS topics; sub_cb() sends.
- * 
- * @version 1.0
+ *
+ * @version 1.2
  * @date 2023-01-01
- * 
+ *
  * @license BSD 3-Clause License
  * @copyright (c) 2023, Peixuan Shu
  * All rights reserved.
- * 
  */
 
 #include "bridge_node.hpp"
 #include "received_frame.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <random>
+#include <set>
 #include <sys/eventfd.h>
 #include <xmlrpcpp/XmlRpcClient.h>
 #include <xmlrpcpp/XmlRpcUtil.h>
 
 volatile std::sig_atomic_t startup_stop = 0;
+
+namespace {
+
+double read_max_freq(XmlRpc::XmlRpcValue& entry, double fallback)
+{
+  if (!entry.hasMember("max_freq")) {
+    return fallback;
+  }
+  XmlRpc::XmlRpcValue& value = entry["max_freq"];
+  if (value.getType() == XmlRpc::XmlRpcValue::TypeInt) {
+    return static_cast<double>(static_cast<int>(value));
+  }
+  if (value.getType() == XmlRpc::XmlRpcValue::TypeDouble) {
+    return static_cast<double>(value);
+  }
+  throw std::runtime_error("max_freq must be an integer or floating-point number");
+}
+
+}  // namespace
 
 // Master readiness has no event source. Each attempt owns one asynchronous,
 // one-second request, shared by startup and the bound-master watcher.
@@ -58,37 +78,24 @@ bool read_master_pid(int& pid)
   return true;
 }
 
-// /* send messages frequency control */
-// // this is the original freq control func that has been deprecated
-// bool send_freq_control(int i)
-// {
-//   ros::Time t_now = ros::Time::now(); 
-//   bool discard_flag;
-//   if ((t_now - sub_t_last[i]).toSec() * sendTopics[i].max_freq < 1.0) {
-//     discard_flag = true;
-//   }
-//   else {
-//     discard_flag = false;
-//     sub_t_last[i] = t_now; 
-//   }
-//   return discard_flag; // flag of discarding this message
-// }
-
-/* send messages frequency control */
+/* send messages frequency control (max_freq <= 0 means unlimited) */
 bool send_freq_control(int i)
 {
+  if (sendTopics[i].max_freq <= 0.0) {
+    return false;
+  }
   bool discard_flag;
-  ros::Time t_now = ros::Time::now(); 
-  // check whether the send of this message will exceed the freq limit in the last period
-  if ((send_num[i] + 1) / (t_now - sub_t_last[i]).toSec() > sendTopics[i].max_freq) {
+  const ros::Time t_now = ros::Time::now();
+  const double dt = (t_now - sub_t_last[i]).toSec();
+  if (dt <= 0.0 || (send_num[i] + 1) / dt > sendTopics[i].max_freq) {
     discard_flag = true;
   }
   else {
     discard_flag = false;
-    send_num[i] ++;
+    send_num[i]++;
   }
   // freq control period (1s)
-  if ((t_now - sub_t_last[i]).toSec() > 1.0){
+  if (dt > 1.0 || dt < 0.0) {
     sub_t_last[i] = t_now;
     send_num[i] = 0;
   }
@@ -107,21 +114,15 @@ void sub_cb(const T &msg)
 
   /* serialize the sending messages into send_buffer */
   namespace ser = ros::serialization;
-  size_t data_len = ser::serializationLength(msg); // bytes length of msg
-  std::unique_ptr<uint8_t[]> send_buffer(new uint8_t[data_len]);  // create a dynamic length array
-  ser::OStream stream(send_buffer.get(), data_len);
+  const size_t data_len = ser::serializationLength(msg); // bytes length of msg
+  std::unique_ptr<uint8_t[]> send_buffer(new uint8_t[data_len]);
+  ser::OStream stream(send_buffer.get(), static_cast<uint32_t>(data_len));
   ser::serialize(stream, msg);
 
-  /* zmq send message */
-  zmqpp::message send_array;
-  send_array << data_len; 
-  /* equal to:
-    send_array.add_raw(reinterpret_cast<void const*>(&data_len), sizeof(size_t));
-  */
-  send_array.add_raw(reinterpret_cast<void const *>(send_buffer.get()), data_len);
-  senders[i]->send(send_array, true);
+  /* zmq send 2-part big-endian framed message */
+  swarm_ros_bridge::wire::send_framed(
+      senders[i]->get(), send_buffer.get(), data_len, /*dont_block=*/true);
 }
-
 
 /* uniform deserialize and publish the receiving messages */
 template<typename T>
@@ -132,7 +133,6 @@ void deserialize_pub(uint8_t* buffer_ptr, size_t msg_size, int i)
       buffer_ptr, static_cast<uint32_t>(msg_size));
   topic_pubs[i].publish(msg);
 }
-
 
 void recv_subscriber_change(int i, bool connected)
 {
@@ -149,8 +149,10 @@ void recv_subscriber_change(int i, bool connected)
 void recv_func()
 {
   using Clock = std::chrono::steady_clock;
+  using swarm_ros_bridge::wire::RawFrame;
+  using swarm_ros_bridge::wire::ZmqSocket;
   struct Peer {
-    std::unique_ptr<zmqpp::socket> socket, monitor;
+    std::unique_ptr<ZmqSocket> socket, monitor;
     std::vector<int> topics;
     std::string url;
     bool active = false, connected = false, pending_log = false;
@@ -163,8 +165,6 @@ void recv_func()
     std::mt19937 random(std::random_device{}());
     std::vector<Peer> peers;
     std::map<std::string, std::size_t> peer_indices;
-    zmqpp::poller poller;
-    poller.add(recv_wakeup);
     for (int i = 0; i < len_recv; ++i) {
       const std::string url = "tcp://" + recvTopics[i].ip + ":" + std::to_string(recvTopics[i].port);
       auto inserted = peer_indices.emplace(url, peers.size());
@@ -176,39 +176,47 @@ void recv_func()
       auto& peer = peers.back();
       peer.url = url;
       peer.topics.push_back(i);
-      peer.socket.reset(new zmqpp::socket(context, zmqpp::socket_type::sub));
-      peer.socket->set(zmqpp::socket_option::linger, 0);
-      peer.socket->set(zmqpp::socket_option::receive_high_water_mark, 1);
+      peer.socket.reset(new ZmqSocket(context, ZMQ_SUB));
+      peer.socket->set_int_opt(ZMQ_LINGER, 0);
+      peer.socket->set_int_opt(ZMQ_RCVHWM, 1);
       // Surface a silent link loss as a close event without application probes.
-      peer.socket->set(zmqpp::socket_option::tcp_keepalive, 1);
-      peer.socket->set(zmqpp::socket_option::tcp_keepalive_idle, 10);
-      peer.socket->set(zmqpp::socket_option::tcp_keepalive_count, 3);
-      peer.socket->set(zmqpp::socket_option::tcp_keepalive_interval, 10);
+      peer.socket->set_int_opt(ZMQ_TCP_KEEPALIVE, 1);
+      peer.socket->set_int_opt(ZMQ_TCP_KEEPALIVE_IDLE, 10);
+      peer.socket->set_int_opt(ZMQ_TCP_KEEPALIVE_CNT, 3);
+      peer.socket->set_int_opt(ZMQ_TCP_KEEPALIVE_INTVL, 10);
       // Native ZeroMQ retries use additive jitter. Schedule full jitter ourselves.
-      peer.socket->set(zmqpp::socket_option::reconnect_interval, -1);
+      peer.socket->set_int_opt(ZMQ_RECONNECT_IVL, -1);
       const int connect_timeout_ms = 1000;
-      if (zmq_setsockopt(*peer.socket, ZMQ_CONNECT_TIMEOUT,
-                        &connect_timeout_ms, sizeof(connect_timeout_ms)) != 0 ||
-          zmq_setsockopt(*peer.socket, ZMQ_HANDSHAKE_IVL,
-                        &connect_timeout_ms, sizeof(connect_timeout_ms)) != 0)
+      if (zmq_setsockopt(peer.socket->get(), ZMQ_CONNECT_TIMEOUT,
+                         &connect_timeout_ms, sizeof(connect_timeout_ms)) != 0 ||
+          zmq_setsockopt(peer.socket->get(), ZMQ_HANDSHAKE_IVL,
+                         &connect_timeout_ms, sizeof(connect_timeout_ms)) != 0) {
         throw std::runtime_error("Cannot set ZeroMQ connection deadlines");
+      }
       peer.socket->subscribe("");
       const std::string monitor_url = "inproc://bridge-peer-" + std::to_string(i);
       peer.socket->monitor(monitor_url, ZMQ_EVENT_CONNECTED | ZMQ_EVENT_CLOSED |
-                                       ZMQ_EVENT_DISCONNECTED);
-      peer.monitor.reset(new zmqpp::socket(context, zmqpp::socket_type::pair));
-      peer.monitor->set(zmqpp::socket_option::linger, 0);
+                                        ZMQ_EVENT_DISCONNECTED);
+      peer.monitor.reset(new ZmqSocket(context, ZMQ_PAIR));
+      peer.monitor->set_int_opt(ZMQ_LINGER, 0);
       peer.monitor->connect(monitor_url);
-      poller.add(*peer.socket);
-      poller.add(*peer.monitor);
+    }
+
+    std::vector<zmq_pollitem_t> poll_items;
+    poll_items.reserve(1 + peers.size() * 2);
+    poll_items.push_back({nullptr, recv_wakeup, ZMQ_POLLIN, 0});
+    for (const auto& peer : peers) {
+      poll_items.push_back({peer.socket->get(), 0, ZMQ_POLLIN, 0});
+      poll_items.push_back({peer.monitor->get(), 0, ZMQ_POLLIN, 0});
     }
 
     auto disconnect = [](Peer& peer) {
       // With native retries disabled, ZeroMQ may already have removed the
       // endpoint by the time its close event reaches this watcher.
-      if (peer.active && zmq_disconnect(*peer.socket, peer.url.c_str()) != 0 &&
-          zmq_errno() != ENOENT)
+      if (peer.active && zmq_disconnect(peer.socket->get(), peer.url.c_str()) != 0 &&
+          zmq_errno() != ENOENT) {
         throw std::runtime_error(zmq_strerror(zmq_errno()));
+      }
       peer.active = peer.connected = false;
     };
     auto failed = [&random, &disconnect](Peer& peer) {
@@ -258,17 +266,29 @@ void recv_func()
           }
         }
       }
-      poller.poll(timeout_ms);
-      if (poller.has_input(recv_wakeup)) {
+
+      for (auto& item : poll_items) {
+        item.revents = 0;
+      }
+      const int poll_rc = zmq_poll(poll_items.data(), static_cast<int>(poll_items.size()), timeout_ms);
+      if (poll_rc < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        throw std::runtime_error(std::string("zmq_poll failed: ") + zmq_strerror(errno));
+      }
+
+      if ((poll_items[0].revents & ZMQ_POLLIN) != 0) {
         uint64_t wake;
         const ssize_t received = read(recv_wakeup, &wake, sizeof(wake));
         (void)received;
       }
+
       for (auto& peer : peers) {
-        zmqpp::message event;
-        while (peer.monitor->receive(event, true)) {
-          uint16_t kind;
-          std::memcpy(&kind, event.raw_data(0), sizeof(kind));
+        uint16_t kind = 0;
+        int32_t event_val = 0;
+        while (swarm_ros_bridge::wire::recv_monitor_event(peer.monitor->get(), kind, event_val)) {
+          (void)event_val;
           if (kind == ZMQ_EVENT_CONNECTED && peer.active) {
             peer.connected = true;
             if (peer.pending_log) ++peer.suppressed;
@@ -277,16 +297,18 @@ void recv_func()
                                      kind == ZMQ_EVENT_DISCONNECTED)) {
             failed(peer);
           }
-          event = zmqpp::message();
         }
         // Preserve the multipart wire format; CONFLATE discards its length part.
         // Drain a bounded batch and publish only the latest accepted sample.
-        zmqpp::message frame, latest;
-        for (int n = 0; n < 64 && peer.socket->receive(frame, true); ++n) {
+        RawFrame frame, latest;
+        for (int n = 0; n < 64 &&
+                        swarm_ros_bridge::wire::recv_raw_multipart(
+                            peer.socket->get(), frame, /*dont_block=*/true);
+             ++n) {
           latest = std::move(frame);
-          frame = zmqpp::message();
+          frame.clear();
         }
-        if (latest.parts() && peer.connected) {
+        if (!latest.empty() && peer.connected) {
           std::string rejection;
           if (swarm_ros_bridge::consumeReceivedFrame(
                   latest, [&peer](uint8_t* bytes, uint32_t length) {
@@ -368,12 +390,10 @@ int main(int argc, char **argv)
   std::cout << "namespaces=" << ns << std::endl;
 
   //************************ Parse configuration file **************************
-  // get hostnames and IPs
   if (nh.getParam("IP", ip_xml) == false){
     ROS_ERROR("[bridge node] No IP found in the configuration!");
     return 1;
   }
-  // get "send topics" params (topic_name, topic_type, IP, port)
   if (nh.getParam("send_topics", send_topics_xml)){
     ROS_ASSERT(send_topics_xml.getType() == XmlRpc::XmlRpcValue::TypeArray);
     len_send = send_topics_xml.size();
@@ -382,7 +402,6 @@ int main(int argc, char **argv)
     ROS_WARN("[bridge node] No send_topics found in the configuration!");
     len_send = 0;
   }
-  // get "receive topics" params (topic_name, topic_type, IP, port)
   if (nh.getParam("recv_topics", recv_topics_xml)){
     ROS_ASSERT(recv_topics_xml.getType() == XmlRpc::XmlRpcValue::TypeArray);
     len_recv = recv_topics_xml.size();
@@ -405,35 +424,34 @@ int main(int argc, char **argv)
     std::string host_ip = iter->second;
     std::cout << host_name << " : " << host_ip << std::endl;
     if (ip_map.find(host_name) != ip_map.end())
-    { // ip_xml will never contain same names actually.
+    {
       ROS_WARN("[bridge node] IPs with the same name in configuration %s!", host_name.c_str());
     }
     ip_map[host_name] = host_ip;
   }
 
   std::cout << "--------send topics--------" << std::endl;
-  std::set<int> srcPorts; // for duplicate check 
+  std::set<int> srcPorts; // for duplicate check
   for (int32_t i=0; i < len_send; ++i)
   {
     ROS_ASSERT(send_topics_xml[i].getType() == XmlRpc::XmlRpcValue::TypeStruct);
     XmlRpc::XmlRpcValue send_topic_xml = send_topics_xml[i];
     std::string topic_name = send_topic_xml["topic_name"];
     std::string msg_type = send_topic_xml["msg_type"];
-    int max_freq = send_topic_xml["max_freq"];
+    double max_freq = read_max_freq(send_topic_xml, 0.0);
     std::string srcIP = ip_map[send_topic_xml["srcIP"]];
     int srcPort = send_topic_xml["srcPort"];
-    TopicInfo topic = {.name=topic_name, .type=msg_type, .max_freq=max_freq, .ip=srcIP, .port=srcPort};
+    TopicInfo topic = {topic_name, msg_type, max_freq, srcIP, srcPort};
     sendTopics.emplace_back(topic);
-    // check for duplicate ports:
     if (srcPorts.find(srcPort) != srcPorts.end()) {
       ROS_FATAL("[bridge_node] Send topics with the same srcPort %d in configuration!", srcPort);
       return 3;
     }
-    srcPorts.insert(srcPort); // for duplicate check 
+    srcPorts.insert(srcPort);
     if (topic.name.at(0) != '/') {
       std::cout << ns;
       if (ns != "/") {std::cout << "/";}
-    }  // print namespace prefix if topic.name is not global
+    }
     std::cout << topic.name << "  " << topic.max_freq << "Hz(max)" << std::endl;
   }
 
@@ -444,32 +462,32 @@ int main(int argc, char **argv)
     XmlRpc::XmlRpcValue recv_topic_xml = recv_topics_xml[i];
     std::string topic_name = recv_topic_xml["topic_name"];
     std::string msg_type = recv_topic_xml["msg_type"];
-    int max_freq = recv_topic_xml["max_freq"];
+    double max_freq = read_max_freq(recv_topic_xml, 0.0);
     std::string srcIP = ip_map[recv_topic_xml["srcIP"]];
     int srcPort = recv_topic_xml["srcPort"];
-    TopicInfo topic = {.name=topic_name, .type=msg_type, .max_freq=max_freq, .ip=srcIP, .port=srcPort};
+    TopicInfo topic = {topic_name, msg_type, max_freq, srcIP, srcPort};
     recvTopics.emplace_back(topic);
     if (topic.name.at(0) != '/') {
       std::cout << ns;
       if (ns != "/") {std::cout << "/";}
-    }  // print namespace prefix if topic name is not global
+    }
     std::cout << topic.name << "  (from " << recv_topic_xml["srcIP"]  << ")" << std::endl;
   }
 
   // ********************* zmq socket initialize ***************************
-  // send sockets (zmq socket PUB mode)
   for (int32_t i=0; i < len_send; ++i)
   {
     const std::string url = "tcp://" + sendTopics[i].ip + ":" + std::to_string(sendTopics[i].port);
-    std::unique_ptr<zmqpp::socket> sender(new zmqpp::socket(context, zmqpp::socket_type::pub));
-    sender->set(zmqpp::socket_option::linger, 0);
-    sender->set(zmqpp::socket_option::send_high_water_mark, 1);
-    sender->set(zmqpp::socket_option::tcp_keepalive, 1);
-    sender->set(zmqpp::socket_option::tcp_keepalive_idle, 10);
-    sender->set(zmqpp::socket_option::tcp_keepalive_count, 3);
-    sender->set(zmqpp::socket_option::tcp_keepalive_interval, 10);
+    std::unique_ptr<swarm_ros_bridge::wire::ZmqSocket> sender(
+        new swarm_ros_bridge::wire::ZmqSocket(context, ZMQ_PUB));
+    sender->set_int_opt(ZMQ_LINGER, 0);
+    sender->set_int_opt(ZMQ_SNDHWM, 1);
+    sender->set_int_opt(ZMQ_TCP_KEEPALIVE, 1);
+    sender->set_int_opt(ZMQ_TCP_KEEPALIVE_IDLE, 10);
+    sender->set_int_opt(ZMQ_TCP_KEEPALIVE_CNT, 3);
+    sender->set_int_opt(ZMQ_TCP_KEEPALIVE_INTVL, 10);
     sender->bind(url);
-    senders.emplace_back(std::move(sender)); //sender is now released by std::move
+    senders.emplace_back(std::move(sender));
   }
 
   recv_wakeup = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -481,29 +499,21 @@ int main(int argc, char **argv)
     recv_subscribers.emplace_back(new std::atomic<unsigned>(0));
 
   // ******************* ROS subscribe and publish *************************
-  //ROS topic subsrcibe and send
   for (int32_t i=0; i < len_send; ++i)
   {
-    sub_t_last.emplace_back(ros::Time::now()); // freq control period start time
-    send_num.emplace_back(0); // the send messages number in a period
-    ros::Subscriber subscriber;
-    // The uniform callback function is sub_cb()
-    subscriber = topic_subscriber(sendTopics[i].name, sendTopics[i].type, nh_public, i);
+    sub_t_last.emplace_back(ros::Time::now());
+    send_num.emplace_back(0);
+    ros::Subscriber subscriber = topic_subscriber(sendTopics[i].name, sendTopics[i].type, nh_public, i);
     topic_subs.emplace_back(subscriber);
-    // use topic_subs[i].shutdown() to unsubscribe
   }
 
-  // ROS topic receive and publish
-  for (int32_t i=0; i < len_recv; ++i) 
+  for (int32_t i=0; i < len_recv; ++i)
   {
-    ros::Publisher publisher;
-    publisher = topic_publisher(recvTopics[i].name, recvTopics[i].type, nh_public, i);
+    ros::Publisher publisher = topic_publisher(recvTopics[i].name, recvTopics[i].type, nh_public, i);
     topic_pubs.emplace_back(publisher);
   }
 
   std::thread recv_thread(&recv_func);
-  // A master has no replacement event. Check its identity on one background
-  // watcher every ten seconds, with a bounded, asynchronous XMLRPC request.
   std::mutex master_wait_mutex;
   std::condition_variable master_wait;
   std::thread master_thread([&] {
@@ -545,9 +555,9 @@ int main(int argc, char **argv)
   master_thread.join();
 
   for (int32_t i=0; i < len_recv; ++i){
-    topic_pubs[i].shutdown(); // unadvertise after receive threads have stopped
+    topic_pubs[i].shutdown();
   }
   close(recv_wakeup);
-  
+
   return bridge_failed.load(std::memory_order_acquire) ? 1 : 0;
 }

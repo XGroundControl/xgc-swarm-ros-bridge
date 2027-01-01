@@ -6,10 +6,15 @@
 #include <std_msgs/String.h>
 #include <std_msgs/UInt32.h>
 
+#include <cstring>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace {
+
+using swarm_ros_bridge::wire::RawFrame;
+using swarm_ros_bridge::wire::encode_length_be;
 
 void require(bool condition, const char* message) {
   if (!condition) {
@@ -17,11 +22,17 @@ void require(bool condition, const char* message) {
   }
 }
 
-zmqpp::message frame(std::size_t declared, const std::vector<uint8_t>& payload) {
-  zmqpp::message result;
-  result << declared;
-  const uint8_t empty = 0;
-  result.add_raw(payload.empty() ? &empty : payload.data(), payload.size());
+std::vector<uint8_t> be64_bytes(std::size_t value) {
+  const uint64_t net = encode_length_be(value);
+  std::vector<uint8_t> out(sizeof(net));
+  std::memcpy(out.data(), &net, sizeof(net));
+  return out;
+}
+
+RawFrame frame(std::size_t declared, const std::vector<uint8_t>& payload) {
+  RawFrame result;
+  result.parts.push_back(be64_bytes(declared));
+  result.parts.push_back(payload);
   return result;
 }
 
@@ -33,7 +44,7 @@ std::vector<uint8_t> serialize(const T& message) {
   return bytes;
 }
 
-void reject(zmqpp::message& message, const char* name) {
+void reject(const RawFrame& message, const char* name) {
   bool published = false;
   std::string error;
   const bool accepted = swarm_ros_bridge::consumeReceivedFrame(
@@ -48,7 +59,7 @@ void reject(zmqpp::message& message, const char* name) {
 template <typename T>
 void roundTrip(const T& input, const char* name) {
   const auto payload = serialize(input);
-  auto message = frame(payload.size(), payload);
+  const auto message = frame(payload.size(), payload);
   std::string error;
   unsigned published = 0;
   require(swarm_ros_bridge::consumeReceivedFrame(
@@ -65,18 +76,17 @@ void roundTrip(const T& input, const char* name) {
 
 int main() {
   try {
-    zmqpp::message none;
+    RawFrame none;
     reject(none, "no parts");
-    zmqpp::message missing;
-    missing << std::size_t(4);
+    RawFrame missing;
+    missing.parts.push_back(be64_bytes(4));
     reject(missing, "missing payload");
     auto extra = frame(4, {0, 0, 0, 0});
-    extra << std::size_t(0);
+    extra.parts.push_back(be64_bytes(0));
     reject(extra, "extra part");
-    zmqpp::message narrow;
-    narrow << uint8_t(4);
-    const uint32_t zero = 0;
-    narrow.add_raw(&zero, sizeof(zero));
+    RawFrame narrow;
+    narrow.parts.push_back({4});
+    narrow.parts.push_back({0, 0, 0, 0});
     reject(narrow, "wrong metadata width");
     auto oversized = frame(std::numeric_limits<std::size_t>::max(), {0});
     reject(oversized, "oversized declaration");

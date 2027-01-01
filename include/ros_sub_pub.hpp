@@ -55,9 +55,6 @@ template <typename T, int i>
 void sub_cb(const T &msg);
 
 template <typename T>
-void (*sub_callbacks[])(const T &);
-
-template <typename T>
 ros::Subscriber nh_sub(std::string topic_name, ros::NodeHandle nh, int i);
 
 ros::Subscriber topic_subscriber(std::string topic_name, std::string msg_type, ros::NodeHandle nh, int i);
