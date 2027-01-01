@@ -20,7 +20,7 @@ on:
           - release
           - compatibility-verify
       apt_overlay_url:
-        description: Optional release-scoped staging APT base URL
+        description: Signed public APT base URL
         required: false
         default: ""
         type: string
@@ -66,37 +66,39 @@ jobs:
             echo "dependency_set_digest must be empty or 64 lowercase hex characters" >&2
             exit 1
           fi
+          case "$APT_OVERLAY_URL" in
+            ''|https://apt.xgroundcontrol.com|https://apt.xgroundcontrol.com/) ;;
+            *) echo 'Only the signed public SDK origin is supported.' >&2; exit 2 ;;
+          esac
           if [[ -n "$APT_OVERLAY_URL" && ! "$DEPENDENCY_SET_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
             echo "apt_overlay_url requires a dependency_set_digest" >&2
             exit 1
           fi
   build-debs:
-    name: ${{ matrix.ros_distro }} deb (${{ matrix.arch }})
+    name: ${{ matrix.distribution }} deb (${{ matrix.arch }})
     needs: [prepare-contract]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - ros_distro: melodic
-            distribution: bionic
+          - distribution: bionic
             arch: amd64
-            runner: ubuntu-latest
-            image: ghcr.io/xgc-team/xgc2-images/xgc2-build-bionic-ros-melodic:1.0.3@sha256:947b08805e97b52dc4fcbd72659af70b3c2de17eb47400815d88bb1f90cbd8ab
-          - ros_distro: melodic
-            distribution: bionic
+            runner: ubuntu-24.04
+          - distribution: bionic
             arch: arm64
             runner: ubuntu-24.04-arm
-            image: ghcr.io/xgc-team/xgc2-images/xgc2-build-bionic-ros-melodic:1.0.3@sha256:947b08805e97b52dc4fcbd72659af70b3c2de17eb47400815d88bb1f90cbd8ab
-          - ros_distro: noetic
-            distribution: focal
+          - distribution: focal
             arch: amd64
-            runner: ubuntu-latest
-            image: ghcr.io/xgc-team/xgc2-images/xgc2-build-focal-ros-noetic:1.0.0@sha256:ee75488c74b360102df4cc7aef5875b5ff6243585feda22b70d5ec12c7c376c5
-          - ros_distro: noetic
-            distribution: focal
+            runner: ubuntu-24.04
+          - distribution: focal
             arch: arm64
             runner: ubuntu-24.04-arm
-            image: ghcr.io/xgc-team/xgc2-images/xgc2-build-focal-ros-noetic:1.0.0@sha256:ee75488c74b360102df4cc7aef5875b5ff6243585feda22b70d5ec12c7c376c5
+          - distribution: noble
+            arch: amd64
+            runner: ubuntu-24.04
+          - distribution: noble
+            arch: arm64
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -113,16 +115,18 @@ jobs:
           test "${version}" = "${XGC2_EXPECTED_VERSION}"
           test "$(git rev-parse HEAD)" = "${XGC2_EXPECTED_SOURCE_SHA}"
 
-      - name: Build ROS Noetic/Focal source contract
-        if: matrix.ros_distro == 'noetic'
-        run: .xgc2/scripts/check_noetic_catkin_in_docker.sh
-
-      - name: Build and install-check deb package
+      - name: Build and validate the Debian package
         run: |
+          set -euo pipefail
+          case "${{ matrix.distribution }}" in
+            bionic) ros=melodic ;;
+            focal|noble) ros=noetic ;;
+            *) exit 2 ;;
+          esac
+          test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
           .xgc2/scripts/build_debs_in_docker.sh \
-            --ros-distro "${{ matrix.ros_distro }}" \
-            --image "${{ matrix.image }}" \
-            --work-dir "$RUNNER_TEMP/xgc-swarm-ros-bridge-release-${{ matrix.ros_distro }}-${{ matrix.arch }}" \
+            --distribution "${{ matrix.distribution }}" --ros-distro "$ros" \
+            --work-dir "$RUNNER_TEMP/bridge-${{ matrix.distribution }}-${{ matrix.arch }}" \
             --output-dir "$GITHUB_WORKSPACE/debs"
 
       - name: Create release-train build manifest
@@ -140,10 +144,10 @@ jobs:
             --ci-workflow-ref "$GITHUB_WORKFLOW_REF"
 
       - name: Upload deb artifacts
-        if: ${{ inputs.prepare_action == 'release' }}
+        if: ${{ inputs.prepare_action == 'release' || inputs.prepare_action == 'compatibility-verify' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: xgc-swarm-ros-bridge-debs-${{ matrix.ros_distro }}-${{ matrix.arch }}
+          name: xgc-swarm-ros-bridge-debs-${{ matrix.distribution }}-${{ matrix.arch }}
           path: |
             debs/*.deb
             .ci/build-manifests/*.json
